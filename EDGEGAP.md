@@ -42,7 +42,7 @@ Everything goes through the **Edgegap** dock (right panel, next to Inspector; it
 2. **Build Your Game Server**: **Validate export templates**, then **Export server**. It uses the `Edgegap Linux Server` preset, which already exists, so the plugin leaves it as is: a Linux x86_64 dedicated-server export with this game's shipping allowlist, written to `build/edgegap-linux-server.x86_64` + `.pck`.
 3. **Containerize Your Server**: **Validate Docker**, set **Image tag** to a UTC timestamp such as `20261028-1530`, then **Containerize**. The plugin's default Dockerfile works as is: the dedicated-server export starts headless in server mode on port `7000`, so no command-line arguments are needed.
 4. **Test Your Server Locally** (optional): set **Docker run parameters** to `-p 7000:7000`, then **Deploy locally**, and join `ws://127.0.0.1:7000` with Direct Connect.
-5. **Upload to Edgegap**: application name `godot-arena-shooter`, **Upload**. The plugin pushes the image to your Edgegap registry and opens the dashboard's new-version page with the image filled in. There, set port `7000`, name `gameport`, protocol **WS** with **TLS Upgrade** on, 0.5 vCPU / 1 GB, and create the version.
+5. **Upload to Edgegap**: application name `godot-arena-shooter`, **Upload**. The plugin pushes the image to your Edgegap registry with short-lived credentials (issued for the push and deleted right after), then creates the app and the app version through the API. The version has port `7000`, name `gameport`, protocol **WS** with **TLS Upgrade** on, 0.5 vCPU / 1 GB.
 6. **Deploy to cloud**: picks the app and version and starts a server near you, tagged `quickstart`; **Stop** ends it. A server nobody joins stops itself after 120 s anyway.
 
 Rebuilding after a code change is **Rebuild from source** (export + containerize in one click), then Upload with a new tag.
@@ -57,11 +57,54 @@ docker push registry.edgegap.com/<project>/edgegap-arena-shooter:<tag>
 
 New files in shared, server or client folders need `python tools/update-export-policy.py` first: every preset, the Edgegap one included, exports an explicit allowlist.
 
-Matchmaker: dashboard → Matchmaker → Create → upload `edgegap/matchmaker-config.json` (set `application.name`/`version` to yours) → Create and Start. Copy the API URL and Auth Token into `src/client/edgegap/edgegap_settings.gd`, or set `EDGEGAP_MATCHMAKER_URL` and `EDGEGAP_MATCHMAKER_TOKEN` when launching the client. The Auth Token is the matchmaker's client token; it is meant to ship in game clients and gives no access to the Edgegap account. Never put the Edgegap API token in the client.
+Matchmaker: create it with the API (see [Set up with the API](#set-up-with-the-api)), or in the dashboard (Matchmaker → Create → upload `edgegap/matchmaker-config.json`, set `application.name`/`version` to yours, Create and Start). Put the API URL and Auth Token into `src/client/edgegap/edgegap_settings.gd`, or set `EDGEGAP_MATCHMAKER_URL` and `EDGEGAP_MATCHMAKER_TOKEN` when launching the client. The Auth Token is the matchmaker's client token; it is meant to ship in game clients and gives no access to the Edgegap account. Never put the Edgegap API token in the client.
 
 Client: `python tools/build.py build windows --skip-gate`. `EDGEGAP_FIND_MATCH=1` makes a client press FIND MATCH at launch, for tests.
 
+## Set up with the API
+
+No dashboard needed: one script creates the registry project, pushes the image with short-lived credentials, creates the app and version, and creates and starts the matchmaker from `edgegap/matchmaker-config.json`. It needs Python 3.8+ and Docker, and reads your API token from the environment.
+
+```bash
+export EDGEGAP_API_TOKEN="token <your API token>"        # dashboard: User Settings > Tokens
+# build the server image first (export + docker build, see "Build and deploy" above), tagged arena-shooter:local
+python scripts/edgegap-setup.py --image arena-shooter:local
+```
+
+It prints the matchmaker URL and Auth Token at the end (never written to a file). Put them in `src/client/edgegap/edgegap_settings.gd`, or set `EDGEGAP_MATCHMAKER_URL` / `EDGEGAP_MATCHMAKER_TOKEN` before launching the client. Options: `--tag` (default: UTC `YYYYMMDD-HHMM`, used as the image tag and the app version name), `--app` and `--name` (default `godot-arena-shooter`), `--only registry|matchmaker`, `--delete` (stops and deletes the matchmaker). Running it again reuses everything it created. Free-tier matchmakers run 3 hours; run the script again to start it again.
+
+The raw calls behind it (base `https://api.edgegap.com`, header `Authorization: $EDGEGAP_API_TOKEN`):
+
+```bash
+# 1. registry project (idempotent) and a short-lived credential
+curl -X POST $API/v3/container-registry -H "Authorization: $EDGEGAP_API_TOKEN"
+curl -X POST $API/v3/container-registry/short-lived-credentials -H "Authorization: $EDGEGAP_API_TOKEN" \
+  -H "Content-Type: application/json" -d '{"label":"arena-shooter"}'        # -> id, username, secret
+echo "$SECRET" | docker login registry.edgegap.com --username "$USERNAME" --password-stdin
+docker tag arena-shooter:local registry.edgegap.com/<project>/godot-arena-shooter:<tag>
+docker push registry.edgegap.com/<project>/godot-arena-shooter:<tag>
+curl -X DELETE $API/v3/container-registry/short-lived-credentials/$CRED_ID -H "Authorization: $EDGEGAP_API_TOKEN"
+
+# 2. app and version
+curl -X POST $API/v1/app -H "Authorization: $EDGEGAP_API_TOKEN" -H "Content-Type: application/json" \
+  -d '{"name":"godot-arena-shooter","is_active":true,"image":"<base64 icon>"}'
+curl -X POST $API/v1/app/godot-arena-shooter/version -H "Authorization: $EDGEGAP_API_TOKEN" -H "Content-Type: application/json" \
+  -d '{"name":"<tag>","is_active":true,"docker_repository":"registry.edgegap.com","registry_profile":"Edgegap",
+       "docker_image":"<project>/godot-arena-shooter","docker_tag":"<tag>","req_cpu":512,"req_memory":1024,"req_video":0,"max_duration":30,
+       "ports":[{"port":7000,"protocol":"WS","to_check":true,"tls_upgrade":true,"name":"gameport"}]}'
+
+# 3. matchmaker: create from the committed config (without its "version" key), start, read URL + token
+curl -X POST $API/v3/managed-services/matchmaking/instances -H "Authorization: $EDGEGAP_API_TOKEN" -H "Content-Type: application/json" \
+  -d '{"name":"godot-arena-shooter","config":<matchmaker-config.json with application.name/version set>,"tier":"free","location":null,"service_version":"3.3.3"}'
+curl -X POST $API/v3/managed-services/matchmaking/instances/$ID/start -H "Authorization: $EDGEGAP_API_TOKEN"
+curl $API/v3/managed-services/matchmaking/instances/$ID/access -H "Authorization: $EDGEGAP_API_TOKEN"   # -> url, token
+```
+
+Prefer the dashboard? Edgegap dashboard → Applications / Matchmaker does the same.
+
 ## Tested
+
+2026-12-17, Godot 4.7.2, plugin from `buildtool-godot-plugin` main (API v3 registry), matchmaker 3.3.3: server exported, built and pushed with `scripts/edgegap-setup.py` (short-lived credentials, app version and matchmaker created through the API); two headless clients pressed FIND MATCH, got the same `wss://` server, joined, and the match ran with 2 NPCs; the deployment stopped itself.
 
 2026-10-29, plugin 1.0.10 (image `edgegap-arena-shooter:20261029-1305`):
 - Local container: nothing from the environment in the logs, and `docker stop` ends the server in 1 s (tini).
