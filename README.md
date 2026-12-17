@@ -1,4 +1,4 @@
-> **Edgegap sample:** this fork runs on Edgegap dedicated servers with matchmaking. See [EDGEGAP.md](EDGEGAP.md).
+> **Edgegap sample:** this fork runs on Edgegap dedicated servers with matchmaking. See [EDGEGAP.md](EDGEGAP.md), including [Set up with the API](EDGEGAP.md#set-up-with-the-api).
 
 # Edgegap Arena Shooter
 

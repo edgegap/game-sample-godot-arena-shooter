@@ -2,7 +2,7 @@ class_name EdgegapGameSettings
 extends RefCounted
 
 ## Edgegap matchmaker settings for the FIND MATCH tab.
-## Copy the API URL and Auth Token from the dashboard (Matchmaker → your matchmaker).
+## Use the API URL and Auth Token that `python scripts/edgegap-setup.py` prints (or the dashboard's Matchmaker page).
 ## The Auth Token is the matchmaker's client token: it is meant to ship in game
 ## clients and grants no access to the Edgegap account. Never put the Edgegap API
 ## token here.
